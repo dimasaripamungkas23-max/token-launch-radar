@@ -1,0 +1,4 @@
+out/
+out2/
+# Local program output only; the entry ships dashboard/, screenshots/ and
+# board.json through main.ts, never a checked-in output directory.
