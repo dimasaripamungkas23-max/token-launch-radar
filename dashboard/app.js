@@ -1,4 +1,4 @@
-// Token Radar's dashboard (radar-2). It reads window.RADAR, written beside
+// Token Radar's dashboard (radar-3). It reads window.RADAR, written beside
 // dashboard/ by main.ts from the same board board.json carries, and renders
 // the ranked board, filters, a per-protocol detail view with the model's own
 // inputs and the protocol's farm plan, and the live-token set kept apart.
@@ -104,6 +104,7 @@
       else if (key === 'tvl') { av = a.tvl_usd; bv = b.tvl_usd; }
       else if (key === 'growth') { av = a.change_7d === null ? -Infinity : a.change_7d; bv = b.change_7d === null ? -Infinity : b.change_7d; }
       else if (key === 'age') { av = a.age_days === null ? Infinity : a.age_days; bv = b.age_days === null ? Infinity : b.age_days; }
+      else if (key === 'value') { av = a.implied_per_tvl || 0; bv = b.implied_per_tvl || 0; }
       else { av = a.implied_value_usd; bv = b.implied_value_usd; }
       if (av < bv) return -state.dir;
       if (av > bv) return state.dir;
@@ -196,11 +197,13 @@
       var growthClass = r.change_7d === null ? '' : r.change_7d >= 0 ? 'pos' : 'neg';
       var tr = el('tr', {
         'data-selected': state.selected === r.slug ? 'true' : 'false',
+        class: r.rank <= 3 ? 'top' + r.rank : null,
         tabindex: '0',
         onclick: function () { openDetail(r.slug); },
         onkeydown: function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetail(r.slug); } }
       },
         el('td', { class: 'num', text: String(r.rank) }),
+        el('td', { class: 'num', text: '#' + (r.category_rank || '-') }),
         el('td', null, el('div', { class: 'name' },
           el('div', null, el('b', { text: r.name }), r.on_watchlist ? el('span', { class: 'watch', text: 'watchlist' }) : el('span', { class: 'watch early', text: 'early' })),
           el('span', { class: 'sub', text: (r.category || 'Other') + ' on ' + (r.chains && r.chains.length ? r.chains.slice(0, 2).join(', ') : 'an unnamed chain') })
@@ -208,6 +211,7 @@
         el('td', { class: 'num', text: fmtUsd(r.tvl_usd) }),
         el('td', { class: 'num ' + growthClass, text: growth }),
         el('td', { class: 'num', text: fmtAge(r.age_days) }),
+        el('td', { class: 'num', text: (r.implied_per_tvl === null || r.implied_per_tvl === undefined) ? 'n/a' : '$' + r.implied_per_tvl.toFixed(2) }),
         el('td', null, el('div', { class: 'implied' },
           el('div', { class: 'bar', 'aria-hidden': 'true' }, el('i', { style: 'width:' + Math.max(3, Math.round((r.implied_value_usd / max) * 100)) + '%' })),
           el('span', { class: 'num', text: fmtUsd(r.implied_value_usd) })
@@ -222,10 +226,12 @@
           el('caption', { class: 'sub', text: 'Pre-token protocols, strongest implied value first. Select a row for its model and farm plan.' }),
           el('thead', null, el('tr', null,
             sortHeader('implied', 'Rank'),
+            el('th', { scope: 'col', text: 'In category' }),
             sortHeader('name', 'Protocol'),
             sortHeader('tvl', 'TVL'),
             sortHeader('growth', '7d'),
             sortHeader('age', 'Age'),
+            sortHeader('value', 'Value / $ TVL'),
             sortHeader('implied', 'Implied value'),
             el('th', { scope: 'col', text: 'Token' })
           )),
@@ -279,6 +285,43 @@
     return el('section', { class: 'panel movers-panel' },
       moverList('Fastest movers · 7d TVL growth', DATA.fastest || [], 'pos'),
       moverList('Cooling off · 7d TVL fall', DATA.cooling || [], 'neg')
+    );
+  }
+
+  function valuePanel() {
+    var list = DATA.value_leaders || [];
+    if (list.length === 0) return null;
+    return el('section', { class: 'panel value-panel' },
+      el('div', { class: 'panel-head' },
+        el('h2', { text: 'Best value per dollar of TVL' }),
+        el('p', { class: 'sub', text: 'Implied value divided by TVL: the rows that earn their place by momentum and age, not by size alone. A small protocol growing fast can out-earn a large one standing still.' })
+      ),
+      el('div', { class: 'table-wrap' },
+        el('table', null,
+          el('thead', null, el('tr', null,
+            el('th', { scope: 'col', text: 'Board rank' }),
+            el('th', { scope: 'col', text: 'Protocol' }),
+            el('th', { scope: 'col', text: 'TVL' }),
+            el('th', { scope: 'col', text: '7d' }),
+            el('th', { scope: 'col', text: 'Value / $ TVL' }),
+            el('th', { scope: 'col', text: 'Implied value' })
+          )),
+          el('tbody', null, list.map(function (m) {
+            return el('tr', {
+              tabindex: '0',
+              onclick: function () { openDetail(m.slug); },
+              onkeydown: function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetail(m.slug); } }
+            },
+              el('td', { class: 'num', text: '#' + m.rank }),
+              el('td', null, el('b', { text: m.name })),
+              el('td', { class: 'num', text: fmtUsd(m.tvl_usd) }),
+              el('td', { class: 'num ' + (m.change_7d >= 0 ? 'pos' : 'neg'), text: fmtPct(m.change_7d) }),
+              el('td', { class: 'num', text: '$' + (m.implied_value_usd / Math.max(1, m.tvl_usd)).toFixed(2) }),
+              el('td', { class: 'num', text: fmtUsd(m.implied_value_usd) })
+            );
+          }))
+        )
+      )
     );
   }
 
@@ -355,7 +398,7 @@
     var example = top ? top.name + ': ' + fmtUsd(top.tvl_usd) + ' TVL x ' + m.base_multiple + ' x growth ' + top.growth_multiplier + ' x maturity ' + top.maturity_multiplier + ' x breadth ' + top.breadth_multiplier + ' = ' + fmtUsd(top.implied_value_usd) + '.' : '';
     return el('section', { class: 'panel model' },
       el('h2', { text: 'How implied value is computed' }),
-      el('p', { class: 'sub', text: 'Every row is scored by one function of the snapshot figures. No protocol name is special-cased, and no row is hand-picked. Exchanges, bridges and wrapped or staked products are never ranked: they are a token that already trades, not a launch still to come.' }),
+      el('p', { class: 'sub', text: 'Every row is scored by one function of the snapshot figures. No protocol name is special-cased, and no row is hand-picked. Exchanges, bridges and wrapped or staked products are never ranked: they are a token that already trades, not a launch still to come. Growth is weighted at full strength and maturity runs 0.40 to 1.00, so momentum and longevity decide the close calls instead of TVL alone; a protocol with no listing date on record is credited 180 days, not a year.' }),
       el('div', { class: 'formula' },
         'implied = round( tvl_usd x ' + m.base_multiple + ' x (1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 x ' + m.growth_weight + ') x (' + m.maturity_floor + ' + min(age_days, ' + m.maturity_days + ') / ' + m.maturity_days + ' x ' + m.maturity_range + ') x (1 + min(max(chains - 1, 0), ' + m.breadth_max_chains + ') x ' + m.breadth_per_chain + ') )'
       ),
@@ -383,11 +426,14 @@
     ));
     dialog.appendChild(el('section', { class: 'detail-section' },
       el('h3', { text: 'Implied value' }),
+      el('p', { class: 'why', text: row.why || '' }),
       el('div', { class: 'equation' },
         el('div', null, el('span', { text: 'TVL' }), el('b', { class: 'num', text: fmtUsd(row.tvl_usd) })),
         el('div', null, el('span', { text: 'Seven-day growth' }), el('b', { class: 'num', text: fmtPct(row.change_7d) })),
         el('div', null, el('span', { text: 'Age with no token on record' }), el('b', { class: 'num', text: fmtAge(row.age_days) })),
         el('div', null, el('span', { text: 'Chains' }), el('b', { class: 'num', text: String((row.chains || []).length) })),
+        el('div', null, el('span', { text: 'Rank in category' }), el('b', { class: 'num', text: '#' + (row.category_rank || '-') + ' of ' + (row.category_rows || '-') })),
+        el('div', null, el('span', { text: 'Value per $ TVL' }), el('b', { class: 'num', text: (row.implied_per_tvl === null || row.implied_per_tvl === undefined) ? 'n/a' : '$' + row.implied_per_tvl.toFixed(2) })),
         el('div', null, el('span', { text: 'Growth multiplier' }), el('b', { class: 'num', text: String(row.growth_multiplier) })),
         el('div', null, el('span', { text: 'Maturity multiplier' }), el('b', { class: 'num', text: String(row.maturity_multiplier) })),
         el('div', null, el('span', { text: 'Breadth multiplier' }), el('b', { class: 'num', text: String(row.breadth_multiplier) })),
@@ -420,6 +466,7 @@
     shell.appendChild(state.tab === 'pre-token' ? boardTable() : liveTable());
     if (state.tab === 'pre-token') {
       shell.appendChild(moversPanel());
+      shell.appendChild(valuePanel());
       shell.appendChild(categoryPanel());
       shell.appendChild(modelPanel());
     }

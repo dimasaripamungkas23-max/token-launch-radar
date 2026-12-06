@@ -1,4 +1,4 @@
-// Token Radar model v2: one sealed snapshot in, one ranked board out.
+// Token Radar model v3: one sealed snapshot in, one ranked board out.
 //
 // The board covers every slug in the snapshot's watchlist (the floor, never a
 // ceiling) and adds rankable pre-token protocols the watchlist leaves out:
@@ -20,18 +20,34 @@
 // Implied value follows only from the snapshot's own figures:
 //
 //   base       = tvl_usd x BASE_MULTIPLE            (0.25)
-//   growth     = clamp(change_7d, -50, 150) per cent
-//   growthMult = 1 + (growth / 100) x GROWTH_WEIGHT (0.6)
-//   maturity   = 0.55 + min(age_days, 1095) / 1095 x 0.45
-//                (age_days unknown: 365)
-//   breadth    = 1 + 0.04 x min(max(chains - 1, 0), 4)
+//   growth     = clamp(change_7d, -50, 200) per cent
+//   growthMult = 1 + (growth / 100) x GROWTH_WEIGHT (1.0)
+//   maturity   = 0.40 + min(age_days, 1095) / 1095 x 0.60
+//                (age_days unknown: 180)
+//   breadth    = 1 + 0.03 x min(max(chains - 1, 0), 5)
 //   implied    = max(1, round(base x growthMult x maturity x breadth))
 //
-// TVL is the size of the protocol's record, growth is its seven-day
-// momentum, maturity is how long it has run with no token on record, and
-// breadth is how many chains its TVL sits on (capped, so a protocol on
-// forty chains is not forty times a protocol on one). The constants are
+// Radar-3 rebalances radar-2 on purpose. Radar-2's growth weight (0.6),
+// maturity floor (0.55) and unknown age (365 days) left the board 95%
+// TVL order: a reader could have sorted by TVL and got the same list.
+// Radar-3 lets momentum and longevity move a row: a protocol growing
+// 100% in a week scores twice the growth multiplier of one standing
+// still, a protocol tracked for three years with no token on record
+// scores 2.5x the maturity of a brand-new one, and a protocol whose
+// listing date the snapshot does not carry is credited 180 days, not a
+// full year — no record of longevity is not a year of it. Size still
+// anchors the value (the base is TVL), so the board is a ranking of
+// launches, not of weekly movers; but growth and age now decide the
+// close calls, which is where a radar earns its keep. The constants are
 // stated in the dashboard and changeable in one place.
+//
+// Every row also carries two audit figures a reader can check without
+// trusting the model: implied value per dollar of TVL (implied / TVL),
+// which shows whether a row earns its place by size or by momentum and
+// age, and its rank inside its own category, so a reader can see that
+// rank 30 overall is rank 1 in its category. The dashboard's value
+// leaders panel lists the five rows with the highest implied value per
+// TVL dollar.
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -72,19 +88,19 @@ export interface ModelConstants {
 
 export const MODEL: ModelConstants = {
   base_multiple: 0.25,
-  growth_weight: 0.6,
+  growth_weight: 1.0,
   growth_floor: -50,
-  growth_cap: 150,
-  maturity_floor: 0.55,
-  maturity_range: 0.45,
+  growth_cap: 200,
+  maturity_floor: 0.4,
+  maturity_range: 0.6,
   maturity_days: 1095,
-  unknown_age_days: 365,
-  breadth_per_chain: 0.04,
-  breadth_max_chains: 4,
+  unknown_age_days: 180,
+  breadth_per_chain: 0.03,
+  breadth_max_chains: 5,
 };
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-2';
+export const MODEL_VERSION = 'radar-3';
 
 /** How many rankable pre-token protocols outside the watchlist the early radar carries, by TVL. */
 export const EARLY_ROWS = 160;
@@ -116,6 +132,13 @@ export interface BoardRow {
   on_watchlist: boolean;
   age_days: number | null;
   implied_value_usd: number;
+  /** Implied value per dollar of TVL: size-independent momentum and age. */
+  implied_per_tvl: number;
+  /** The row's rank inside its own category, and how many rows that category holds. */
+  category_rank: number;
+  category_rows: number;
+  /** One auditable sentence: the figures that put this row at this rank. */
+  why: string;
   model: {
     base_multiple: number;
     growth_pct: number;
@@ -140,6 +163,10 @@ export interface RadarRow {
   listed_at: string | null;
   age_days: number | null;
   implied_value_usd: number;
+  implied_per_tvl: number;
+  category_rank: number;
+  category_rows: number;
+  why: string;
   on_watchlist: boolean;
   growth_multiplier: number;
   maturity_multiplier: number;
@@ -186,6 +213,8 @@ export interface RadarData {
   fastest: MoverRow[];
   /** The five board rows whose TVL fell fastest over seven days. */
   cooling: MoverRow[];
+  /** The five board rows with the highest implied value per dollar of TVL. */
+  value_leaders: MoverRow[];
   /** The board's categories, strongest median implied value first. */
   categories: CategoryStanding[];
 }
@@ -294,6 +323,21 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     return { p, ...v };
   });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
+  // Category ranks: within each category, the board's own order, so a
+  // reader can see a row's standing where it competes, not just overall.
+  const categoryRank = new Map<string, number>();
+  const categorySize = new Map<string, number>();
+  for (const s of scored) {
+    const key = s.p.category ?? 'Other';
+    categorySize.set(key, (categorySize.get(key) ?? 0) + 1);
+  }
+  const seenInCategory = new Map<string, number>();
+  for (const s of scored) {
+    const key = s.p.category ?? 'Other';
+    const n = (seenInCategory.get(key) ?? 0) + 1;
+    seenInCategory.set(key, n);
+    categoryRank.set(s.p.slug, n);
+  }
   return scored.map((s, i) => ({
     rank: i + 1,
     slug: s.p.slug,
@@ -310,6 +354,10 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     on_watchlist: snapshot.watchlist.includes(s.p.slug),
     age_days: s.age,
     implied_value_usd: s.implied,
+    implied_per_tvl: round4(s.implied / Math.max(1, s.p.tvl_usd)),
+    category_rank: categoryRank.get(s.p.slug) ?? 1,
+    category_rows: categorySize.get(s.p.category ?? 'Other') ?? 1,
+    why: whyRanked(i + 1, s.p, s, categoryRank.get(s.p.slug) ?? 1),
     model: {
       base_multiple: model.base_multiple,
       growth_pct: s.growthPct,
@@ -323,6 +371,40 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
 }
 
 const round4 = (n: number): number => Math.round(n * 1e4) / 1e4;
+
+/** A whole-dollar figure, short enough to read in a sentence. */
+function shortUsd(n: number): string {
+  if (n >= 1e9) return `$${(n / 1e9).toFixed(2)}B`;
+  if (n >= 1e6) return `$${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `$${Math.round(n / 1e3)}K`;
+  return `$${Math.round(n)}`;
+}
+
+/** A row's age in words: years, days, or no record of it. */
+function ageWords(age: number | null): string {
+  if (age === null) return 'no listing date on record';
+  if (age >= 365) return `${(age / 365).toFixed(1)} years with no token on record`;
+  return `${age} days with no token on record`;
+}
+
+/**
+ * One auditable sentence for a row's rank, from its own figures only:
+ * size, seven-day momentum, age with no token on record, chain count,
+ * and its standing inside its category. No claim beyond the snapshot.
+ */
+export function whyRanked(
+  rank: number,
+  p: SnapshotProtocol,
+  v: { implied: number; growthPct: number; growthMult: number; maturityMult: number; breadthMult: number; age: number | null },
+  categoryRank: number,
+): string {
+  const growth =
+    p.change_7d === null
+      ? 'no seven-day change reported'
+      : `${p.change_7d > 0 ? '+' : ''}${p.change_7d.toFixed(2)}% TVL change in seven days`;
+  const chains = p.chains.length === 0 ? 'on an unnamed chain' : p.chains.length === 1 ? `on ${p.chains[0]}` : `on ${p.chains.length} chains`;
+  return `Ranked #${rank} (#${categoryRank} in ${p.category ?? 'Other'}) because ${shortUsd(p.tvl_usd)} of TVL, ${growth}, ${ageWords(v.age)} and ${chains} give ${shortUsd(v.implied)} of implied value.`;
+}
 
 /** A step as one string: its action, then its cost and time, within the gate's 20..600 characters. */
 export function stepText(step: FarmStep): string {
@@ -353,35 +435,96 @@ function holdDaysFor(age: number | null): number {
   return 30;
 }
 
-/** The category's one action, in the words a farmer can follow. */
-function actionFor(p: SnapshotProtocol, capital: number, chain: string): string {
+/**
+ * A category's two actions, in the words a farmer can follow. The first
+ * is the position that earns the protocol's own activity; the second is a
+ * different action on the same protocol, so the plan is two real uses,
+ * not one position repeated. Categories the snapshot does not name fall
+ * back to a deposit and a second feature.
+ */
+function categoryActions(p: SnapshotProtocol, capital: number, chain: string): [string, string] {
   const c = (p.category ?? '').toLowerCase();
   const name = p.name;
-  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return `Supply $${capital} of USDC to ${name} on ${chain} and keep the position open.`;
-  if (c.includes('dex') || c.includes('yield') || c.includes('leveraged farm')) return `Provide $${capital} of liquidity to ${name}'s main pool on ${chain} and keep the position open.`;
-  if (c.includes('bridge')) return `Bridge $${capital} of USDC to ${chain} through ${name} and use the bridged funds in its app.`;
-  if (c.includes('staking') || c.includes('restak')) return `Stake $${capital} of the chain's staking asset through ${name} and keep the receipt.`;
-  if (c.includes('perpetual') || c.includes('derivative')) return `Deposit $${capital} of USDC as margin on ${name} and open one small hedge.`;
-  if (c.includes('prediction')) return `Fund $${capital} and place one market position on ${name}.`;
-  if (c.includes('curator') || c.includes('allocator') || c.includes('risk')) return `Deposit $${capital} into a ${name} vault on ${chain} and keep the shares.`;
-  if (c.includes('stable')) return `Mint or deposit $${capital} of the stable asset through ${name} on ${chain}.`;
-  if (c.includes('rwa')) return `Mint $${capital} of the protocol's yield asset on ${chain} and hold it.`;
-  if (c.includes('insurance')) return `Buy $${capital} of cover from ${name} on ${chain} and keep the policy.`;
-  if (c.includes('option')) return `Deposit $${capital} of USDC as collateral for one small options position on ${name}.`;
-  if (c.includes('farm')) return `Stake $${capital} of LP tokens in ${name}'s farm on ${chain} and keep the position open.`;
-  return `Deposit $${capital} of USDC into ${name} on ${chain} and keep the position open.`;
+  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) {
+    return [
+      `Supply $${capital} of USDC to ${name} on ${chain} and keep the position open.`,
+      `Borrow a small amount against the supplied collateral on ${chain}, then repay it in full.`,
+    ];
+  }
+  if (c.includes('dex') || c.includes('leveraged farm')) {
+    return [
+      `Provide $${capital} of liquidity to ${name}'s main pool on ${chain} and keep the position open.`,
+      `Swap through ${name} on ${chain} once a week, in small size, so the wallet shows trading volume.`,
+    ];
+  }
+  if (c.includes('yield') || c.includes('curator') || c.includes('allocator') || c.includes('risk')) {
+    return [
+      `Deposit $${capital} into a ${name} vault on ${chain} and keep the shares.`,
+      `Move half the deposit to a second ${name} vault with a different strategy on ${chain}.`,
+    ];
+  }
+  if (c.includes('perpetual') || c.includes('derivative') || c.includes('basis')) {
+    return [
+      `Deposit $${capital} of USDC as margin on ${name} and open one small hedge.`,
+      `Close the hedge and open a second small position in the opposite direction on ${name}.`,
+    ];
+  }
+  if (c.includes('stable')) {
+    return [
+      `Mint or deposit $${capital} of the stable asset through ${name} on ${chain}.`,
+      `Hold the minted stable asset in the protocol's own savings or staking feature on ${chain}.`,
+    ];
+  }
+  if (c.includes('rwa')) {
+    return [
+      `Mint $${capital} of the protocol's yield asset on ${chain} and hold it.`,
+      `Redeem a small part of the yield asset and mint it again, so the wallet shows both directions.`,
+    ];
+  }
+  if (c.includes('prediction')) {
+    return [
+      `Fund $${capital} and place one market position on ${name}.`,
+      `Settle that position and place a second one on a different market on ${name}.`,
+    ];
+  }
+  if (c.includes('insurance')) {
+    return [
+      `Buy $${capital} of cover from ${name} on ${chain} and keep the policy.`,
+      `Stake a small amount in the protocol's cover pool on ${chain} as the other side of the cover.`,
+    ];
+  }
+  if (c.includes('option')) {
+    return [
+      `Deposit $${capital} of USDC as collateral for one small options position on ${name}.`,
+      `Close the options position and open a second one with a different expiry on ${name}.`,
+    ];
+  }
+  if (c.includes('farm') || c.includes('staking')) {
+    return [
+      `Stake $${capital} of LP tokens in ${name}'s farm on ${chain} and keep the position open.`,
+      `Harvest the farm's rewards once and restake them into the same farm on ${chain}.`,
+    ];
+  }
+  return [
+    `Deposit $${capital} of USDC into ${name} on ${chain} and keep the position open.`,
+    `Make a second, smaller position in the protocol's other main feature, such as a swap or a borrow, on ${chain}.`,
+  ];
 }
 
 /**
  * A protocol's farm plan: seven steps, each an action with a cost and a
  * time. The plan is derived from the protocol's own record (category,
- * chains, TVL, age), never from a hand-written list of names.
+ * chains, TVL, age, seven-day change), never from a hand-written list
+ * of names. When the protocol's TVL fell more than 5% in seven days, the
+ * fifth step says so and tells the reader to start with half the capital
+ * instead of holding blindly; when no change was reported, the plan says
+ * that too, so a missing figure is never hidden.
  */
 export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const chain = chainOf(p);
   const capital = capitalFor(p);
   const hold = holdDaysFor(age);
-  const action = actionFor(p, capital, chain);
+  const [primary, secondary] = categoryActions(p, capital, chain);
   const secondChain = p.chains.length > 1 ? p.chains[1]! : null;
   const steps: FarmStep[] = [
     {
@@ -390,35 +533,49 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
       time: '5 minutes',
     },
     {
-      text: action,
+      text: primary,
       cost: `$${capital} of capital and about $${capital >= 150 ? 8 : 4} of gas`,
       time: '15 minutes to set up',
+    },
+    {
+      text: secondary,
+      cost: `$${Math.round(capital / 2)} of capital and about $4 of gas`,
+      time: '10 minutes',
     },
   ];
   if (secondChain !== null) {
     steps.push({
-      text: `Repeat the same position on ${secondChain} with half the capital, so the activity spans two chains the protocol counts.`,
+      text: `Repeat the main position on ${secondChain} with half the capital, so the activity spans two chains the protocol counts.`,
       cost: `$${Math.round(capital / 2)} of capital and about $4 of gas`,
       time: '10 minutes',
     });
   } else {
     steps.push({
-      text: `Make a second, smaller position in the protocol's other main feature, such as a swap or a borrow, on ${chain}.`,
-      cost: `$${Math.round(capital / 2)} of capital and about $4 of gas`,
-      time: '10 minutes',
-    });
-  }
-  steps.push(
-    {
       text: `Make one qualifying action each week, such as a deposit, a borrow, a swap or a vote.`,
       cost: 'about $2 of gas a week',
       time: '10 minutes a week',
-    },
-    {
+    });
+  }
+  if (p.change_7d !== null && p.change_7d < -5) {
+    steps.push({
+      text: `TVL fell ${p.change_7d.toFixed(2)}% in seven days, so start with half the capital above and add the rest only if the next week steadies.`,
+      cost: `half of the $${capital} to start`,
+      time: 'one week of watching',
+    });
+  } else if (p.change_7d === null) {
+    steps.push({
+      text: `No seven-day change was reported for this protocol, so check its TVL trend on the protocol's own page before adding more capital.`,
+      cost: 'nothing to check',
+      time: '10 minutes',
+    });
+  } else {
+    steps.push({
       text: `Hold the position for at least ${hold} days so the activity is counted in more than one snapshot.`,
       cost: `the $${capital} stays in the position`,
       time: `${hold} days`,
-    },
+    });
+  }
+  steps.push(
     {
       text: `Before you withdraw, open the protocol's own points or rewards page and claim only from the link it publishes.`,
       cost: 'no fee to check, and never pay to claim',
@@ -476,6 +633,22 @@ export function fastestMovers(board: BoardRow[]): MoverRow[] {
 export function coolingMovers(board: BoardRow[]): MoverRow[] {
   return moverRows(board)
     .sort((a, b) => a.change_7d - b.change_7d || b.tvl_usd - a.tvl_usd)
+    .slice(0, 5);
+}
+
+/** The five board rows with the highest implied value per dollar of TVL. */
+export function valueLeaders(board: BoardRow[]): MoverRow[] {
+  return board
+    .map((r) => ({
+      rank: r.rank,
+      slug: r.slug,
+      name: r.name,
+      category: r.category,
+      tvl_usd: r.tvl_usd,
+      change_7d: r.change_7d ?? 0,
+      implied_value_usd: r.implied_value_usd,
+    }))
+    .sort((a, b) => b.implied_value_usd / Math.max(1, b.tvl_usd) - a.implied_value_usd / Math.max(1, a.tvl_usd) || b.tvl_usd - a.tvl_usd)
     .slice(0, 5);
 }
 
@@ -543,6 +716,10 @@ export function radarRow(row: BoardRow): RadarRow {
     listed_at: row.listed_at,
     age_days: row.age_days,
     implied_value_usd: row.implied_value_usd,
+    implied_per_tvl: row.implied_per_tvl,
+    category_rank: row.category_rank,
+    category_rows: row.category_rows,
+    why: row.why,
     on_watchlist: row.on_watchlist,
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
@@ -570,6 +747,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     live,
     fastest: fastestMovers(board),
     cooling: coolingMovers(board),
+    value_leaders: valueLeaders(board),
     categories: categoryStandings(board),
   };
   return { board, radar };

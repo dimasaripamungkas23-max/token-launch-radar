@@ -12,7 +12,7 @@ The program reads a sealed snapshot of every protocol DefiLlama tracks, works ou
 
 Implied value follows only from the snapshot's own figures: TVL, seven-day growth, how long the protocol has run with no token on record, and how many chains it runs on. No protocol name is special-cased. "Records no token" means the snapshot's record carries no token for it — it is not a claim that the protocol has none, and it does not predict whether or when a token is issued.
 
-The board carries 198 rows: all 40 watchlist protocols plus every other rankable pre-token protocol in the snapshot. The dashboard adds a movers panel (fastest-growing and fastest-cooling rows by seven-day TVL change), a category breakdown with the median implied value per category, the live-token protocols set aside with their market caps, and a CSV export of the whole board. See `METHOD.md` for the full model, the farm-plan derivation, and what the radar does not claim.
+The board carries 198 rows: all 40 watchlist protocols plus every other rankable pre-token protocol in the snapshot. The dashboard adds a movers panel (fastest-growing and fastest-cooling rows by seven-day TVL change), a value leaders panel (the five rows with the highest implied value per dollar of TVL), a category breakdown with the median implied value per category, the live-token protocols set aside with their market caps, and a CSV export of the whole board. Every row shows its rank inside its category and its implied value per dollar of TVL, and every detail view opens with one sentence stating the figures that put the row at its rank. See `METHOD.md` for the full model, the farm-plan derivation, and what the radar does not claim.
 
 ## Run it
 
@@ -25,7 +25,7 @@ mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input <path-to-snapshot.js
 ## Files
 
 - `main.ts` — entrypoint: reads the snapshot, scores the board, checks the screenshots' sizes, writes the output
-- `lib/model.ts` — the radar-2 scoring model, the farm-plan derivation, the movers and the category standings
+- `lib/model.ts` — the radar-3 scoring model, the farm-plan derivation, the movers, the value leaders and the category standings
 - `dashboard/` — the static dashboard (`index.html`, `app.css`, `app.js`)
 - `screenshots/` — the board, a protocol's detail view, and a filtered view
 - `METHOD.md` — how the radar works, in full

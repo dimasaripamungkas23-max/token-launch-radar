@@ -1,4 +1,4 @@
-// Token Radar radar-2 entry (Node 22, standard library only).
+// Token Radar radar-3 entry (Node 22, standard library only).
 //
 // The program reads the sealed snapshot from /input/snapshot.json (or
 // --input <file|dir>), scores every rankable pre-token protocol with the
